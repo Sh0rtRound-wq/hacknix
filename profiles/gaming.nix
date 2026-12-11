@@ -12,9 +12,9 @@ wowup-cf
 guitarix
 qpwgraph
 bolt-launcher
-plex-desktop
 deadlock-mod-manager
 feishin
+fladder
 ];
 
 # nixadd
