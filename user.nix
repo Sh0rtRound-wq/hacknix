@@ -7,6 +7,11 @@ let
     exec ${pkgs.cava}/bin/cava "$@"
   '';
 
+  # Path to the Yu-Gi-Oh ANSI art for the shell fetch() banner. Injected into
+  # zsh-init.sh via the initContent substitution below so the shell can pick a
+  # random card. Just the art path — not a package.
+  yugiohAscii = ./rice/zsh/yugioh-ascii;
+
   # ── Border colour: push colors.lua into the running compositor ────────
   # matugen is the SOLE writer of colors.lua, and its template pulls
   # primary_container, which Material You already supplies at S100% L44%.
@@ -113,7 +118,11 @@ in
         exec uwsm start hyprland-uwsm.desktop
       fi
     '';
-    initContent = builtins.readFile ./rice/zsh/zsh-init.sh;
+    initContent =
+      builtins.replaceStrings
+        [ "@YUGIOH_ASCII@" ]
+        [ "${yugiohAscii}" ]
+        (builtins.readFile ./rice/zsh/zsh-init.sh);
   };
 
   programs.bash = {

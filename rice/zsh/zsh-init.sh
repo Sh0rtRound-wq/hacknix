@@ -56,15 +56,19 @@ function fetch() {
     local color_file="/tmp/qs_colors.json"
     local config_path="/tmp/qs_fastfetch.jsonc"
 
-    # Print pokemon and capture to file for sizing
-    pokemon-colorscripts --random --no-title 2>/dev/null | tee /tmp/pokemon_sprite.txt
-    local poke_height poke_width poke_col
-    poke_height=$(wc -l < /tmp/pokemon_sprite.txt)
-    poke_width=$(sed 's/\x1b\[[0-9;]*[mGKHFJlh]//g' /tmp/pokemon_sprite.txt \
+    # Print a random Yu-Gi-Oh card and capture to file for sizing.
+    # Some art files store the ESC byte as the U+241B placeholder instead of a
+    # real 0x1b; normalize it so both rendering and the width-measure work.
+    art_file=$(find "@YUGIOH_ASCII@" -name '*.txt' | shuf -n1)
+    sed 's/\xe2\x90\x9b/\x1b/g' "$art_file" | tee /tmp/art_sprite.txt
+    local art_height art_width art_col
+    art_height=$(wc -l < /tmp/art_sprite.txt)
+    art_width=$(sed 's/\x1b\[[0-9;]*[mGKHFJlh]//g' /tmp/art_sprite.txt \
                  | awk '{print length}' | sort -n | tail -1)
-    poke_col=$(( poke_width + 4 ))
+    art_col=$(( art_width + 4 ))
 
-    if [ "$color_file" -nt "$config_path" ] || [ ! -f "$config_path" ]; then
+    if [ "$color_file" -nt "$config_path" ] || [ ! -f "$config_path" ] \
+       || ! grep -q 'yugioh-fetch v3' "$config_path" 2>/dev/null; then
         local c_blue=$(grep -E '"blue"\s*:\s*"[^"]+"' "$color_file" 2>/dev/null | cut -d '"' -f 4)
         c_blue=${c_blue:-"#89b4fa"}
 
@@ -105,6 +109,7 @@ function fetch() {
         done
 
         cat > "$config_path" <<EOF
+// yugioh-fetch v3
 {
   "\$schema": "https://github.com/fastfetch-cli/fastfetch/raw/master/doc/json_schema.json",
   "display": {
@@ -115,10 +120,18 @@ function fetch() {
     "break",
     { "type": "title", "format": "{1}", "color": { "user": "$c_blue" } },
     "break",
-    { "type": "os",     "key": "󱄅 os ",  "keyColor": "$c_blue" },
-    { "type": "cpu",    "key": " cpu",   "keyColor": "$c_sapphire" },
-    { "type": "memory", "key": "󰘚 ram",  "keyColor": "$c_teal" },
-    { "type": "shell",  "key": " sh ",   "keyColor": "$c_mauve" },
+    { "type": "command", "key": "󱄅 os ", "keyColor": "$c_blue", "text": ". /etc/os-release; printf '%s %s' \$NAME \$VERSION_ID" },
+    { "type": "command", "key": " cpu", "keyColor": "$c_sapphire", "text": "awk -F': ' '/model name/{print \$2; exit}' /proc/cpuinfo | sed 's/Intel(R) Core(TM) //'" },
+    { "type": "command", "key": "󰘚 ram", "keyColor": "$c_teal", "text": "free -b | awk '/Mem:/{printf \"%.1f/%.1fG (%d%%)\", \$3/1073741824, \$2/1073741824, \$3*100/\$2}'" },
+    { "type": "command", "key": " sh ", "keyColor": "$c_mauve", "text": "basename \$SHELL" },
+    { "type": "command", "key": " kern", "keyColor": "$c_blue",     "text": "uname -r" },
+    { "type": "uptime",  "key": " up  ", "keyColor": "$c_sapphire", "format": "{days}d {hours}h {minutes}m" },
+    { "type": "packages","key": " pkgs", "keyColor": "$c_teal",     "format": "{nix-system}+{nix-user} nix" },
+    { "type": "terminal","key": " term", "keyColor": "$c_mauve" },
+    { "type": "de",      "key": " wm  ", "keyColor": "$c_blue" },
+    { "type": "gpu",     "key": " gpu ", "keyColor": "$c_sapphire", "format": "{name}" },
+    { "type": "command", "key": " disk", "keyColor": "$c_teal",     "text": "df -h / | awk 'NR==2{print \$3\"/\"\$2\" (\"\$5\")\"}'" },
+    { "type": "command", "key": " ip  ", "keyColor": "$c_mauve",    "text": "ip -4 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -n1" },
     "break",
     { "type": "command", "key": " ", "text": "echo -e '$palette_str'" }
   ]
@@ -126,14 +139,23 @@ function fetch() {
 EOF
     fi
 
-    # Run fastfetch in a PTY so it sees a real terminal and outputs colors,
-    # then overlay its output at column offset next to the pokemon
-    python3 - "$config_path" "$poke_height" "$poke_col" <<'PYEOF'
-import pty, os, sys
+    # Run fastfetch in a PTY so it sees a real terminal and outputs colors.
+    # The card is already on screen; the stats are written to its right, wrapped
+    # to the free column band so they never run past the right edge. Only if the
+    # window is too narrow to hold a usable band do they go below the card.
+    # Either way the card only ever occupies columns 0..art_width, so card
+    # colour can never land to the right of the stats text.
+    local term_cols="${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}"
+    python3 - "$config_path" "$art_height" "$art_col" "$term_cols" <<'PYEOF'
+import pty, os, sys, re, shutil
 
 config_path = sys.argv[1]
-poke_height = int(sys.argv[2])
-poke_col    = int(sys.argv[3])
+art_height  = int(sys.argv[2])
+art_col     = int(sys.argv[3])
+try:
+    term_width = int(sys.argv[4])
+except (IndexError, ValueError):
+    term_width = shutil.get_terminal_size((80, 24)).columns
 
 master, slave = pty.openpty()
 pid = os.fork()
@@ -157,15 +179,42 @@ while True:
 os.close(master)
 os.waitpid(pid, 0)
 
-ff_lines = [l.rstrip(b'\r') for l in buf.split(b'\n')]
+ff_lines = [l.rstrip(b'\r').decode('utf-8', 'replace') for l in buf.split(b'\n')]
+
+sgr   = re.compile('\x1b\\[[0-9;]*m')
+avail = term_width - art_col
 
 out = sys.stdout.buffer
-out.write(f'\x1b[{poke_height}A'.encode())
-for line in ff_lines:
-    out.write(f'\x1b[{poke_col}G'.encode() + line + b'\n')
-remaining = poke_height - len(ff_lines)
-if remaining > 0:
-    out.write(f'\x1b[{remaining}B'.encode())
+
+if avail >= 20:
+    # Wrap each stats line into rows of at most `avail` columns, carrying the
+    # active SGR colour across the wrap, then lay the rows beside the card.
+    rows = []
+    for line in ff_lines:
+        cur, width, prefix = [], 0, ''
+        for m in re.finditer('\x1b\\[[0-9;]*m|.', line):
+            tok = m.group(0)
+            if sgr.fullmatch(tok):
+                prefix = '' if tok in ('\x1b[0m', '\x1b[m') else tok
+                cur.append(tok)
+            else:
+                if width >= avail:
+                    rows.append(''.join(cur) + '\x1b[0m')
+                    cur = [prefix] if prefix else []
+                    width = 0
+                cur.append(tok)
+                width += 1
+        rows.append(''.join(cur) + '\x1b[0m')
+
+    out.write(f'\x1b[{art_height}A'.encode())
+    for row in rows:
+        out.write(f'\x1b[{art_col}G'.encode() + row.encode() + b'\n')
+    remaining = art_height - len(rows)
+    if remaining > 0:
+        out.write(f'\x1b[{remaining}B'.encode())
+else:
+    # Window too narrow for a usable stats column: print below the card.
+    out.write(('\n'.join(ff_lines)).encode())
 out.flush()
 PYEOF
 }
