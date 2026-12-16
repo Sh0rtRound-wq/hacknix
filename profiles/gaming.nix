@@ -14,7 +14,7 @@ qpwgraph
 bolt-launcher
 deadlock-mod-manager
 feishin
-fladder
+delfin
 ];
 
 # nixadd
