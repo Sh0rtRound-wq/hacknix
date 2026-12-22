@@ -285,6 +285,7 @@ gh
 ventoy-full
 copyparty
 exfatprogs
+htop
 ];
 
 # nixadd
